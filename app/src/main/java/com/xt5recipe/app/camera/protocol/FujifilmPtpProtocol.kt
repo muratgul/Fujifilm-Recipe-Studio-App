@@ -57,12 +57,42 @@ object FujifilmPtpProtocol {
     const val OP_GET_DEVICE_INFO = 0x1001
     const val OP_OPEN_SESSION = 0x1002
     const val OP_CLOSE_SESSION = 0x1003
+    const val OP_GET_OBJECT = 0x1009
+    const val OP_INITIATE_CAPTURE = 0x100E
     const val OP_GET_DEVICE_PROP_DESC = 0x1014
     const val OP_GET_DEVICE_PROP_VALUE = 0x1015
     const val OP_SET_DEVICE_PROP_VALUE = 0x1016
     const val OP_FUJI_RAW_CONV_INIT = 0x900C
     const val OP_FUJI_RAW_CONV_EXEC = 0x900D
     const val OP_FUJI_BACKUP_RESTORE = 0x9014
+    const val OP_FUJI_GET_LIVE_VIEW = 0x902C
+
+    // Standard PTP Exposure & Fujifilm Live View Properties (ISO 15740)
+    const val PROP_F_NUMBER = 0x5007
+    const val PROP_EXPOSURE_TIME = 0x500D
+    const val PROP_EXPOSURE_INDEX = 0x500F
+    const val PROP_EXPOSURE_BIAS = 0x5010
+    const val PROP_FUJI_LIVE_VIEW_ENABLE = 0xD221
+
+    fun extractJpegSlice(payload: ByteArray): ByteArray? {
+        if (payload.size < 4) return null
+        var start = -1
+        for (i in 0 until payload.size - 1) {
+            if ((payload[i].toInt() and 0xFF) == 0xFF && (payload[i + 1].toInt() and 0xFF) == 0xD8) {
+                start = i
+                break
+            }
+        }
+        if (start < 0) return null
+        var end = -1
+        for (i in payload.size - 2 downTo start + 2) {
+            if ((payload[i].toInt() and 0xFF) == 0xFF && (payload[i + 1].toInt() and 0xFF) == 0xD9) {
+                end = i + 2
+                break
+            }
+        }
+        return if (end > start) payload.copyOfRange(start, end) else payload.copyOfRange(start, payload.size)
+    }
 
     // Standard PTP Response Codes
     const val RESP_OK = 0x2001

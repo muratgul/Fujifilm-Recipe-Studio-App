@@ -211,6 +211,15 @@ object FujifilmBleProtocol {
     fun buildWifiTriggerCommand(): ByteArray = byteArrayOf(0x04, 0x00)
 
     /**
+     * Fujifilm BLE Shutter Release commands written to `FUJI_CHAR_SHUTTER_WRITE_UUID`
+     * (`7fcf49c6-4ff0-4777-a03d-1a79166af7a8`) under `FUJI_SHUTTER_SERVICE_UUID`.
+     */
+    val SHUTTER_CMD_RELEASE: ByteArray = byteArrayOf(0x00, 0x00)
+    val SHUTTER_CMD_FULL_PRESS: ByteArray = byteArrayOf(0x01, 0x00)
+    val SHUTTER_CMD_HALF_PRESS: ByteArray = byteArrayOf(0x02, 0x00)
+    val SHUTTER_CMD_FOCUS_AND_CAPTURE: ByteArray = byteArrayOf(0x03, 0x00)
+
+    /**
      * 7-byte packed `fujifilm_time_t` written to `b9bfd37f-ccad-4d36-a1ee-018e792b3edf`
      * when X-T5 notifies `f9150137-5d40-4801-a8dc-f7fc5b01da50`.
      */

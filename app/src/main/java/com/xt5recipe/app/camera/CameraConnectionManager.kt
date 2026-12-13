@@ -6,18 +6,24 @@ import com.xt5recipe.app.camera.transport.FujifilmBleTransport
 import com.xt5recipe.app.camera.transport.FujifilmUsbPtpTransport
 import com.xt5recipe.app.camera.transport.FujifilmWifiPtpIpTransport
 import com.xt5recipe.app.domain.model.CameraDeviceInfo
+import com.xt5recipe.app.domain.model.CameraExposureSettings
 import com.xt5recipe.app.domain.model.CameraSlot
 import com.xt5recipe.app.domain.model.ConnectionState
 import com.xt5recipe.app.domain.model.DiscoveredCamera
 import com.xt5recipe.app.domain.model.LogDirection
 import com.xt5recipe.app.domain.model.ProtocolLogEntry
 import com.xt5recipe.app.domain.model.Recipe
+import com.xt5recipe.app.domain.model.RemoteControlState
 import com.xt5recipe.app.domain.model.SlotAssignment
+import com.xt5recipe.app.domain.model.TimelapseState
 import com.xt5recipe.app.domain.model.TransportType
 import com.xt5recipe.app.ui.theme.AppThemeMode
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -86,6 +92,14 @@ class CameraConnectionManager(
 
     private val _themeMode = MutableStateFlow(loadThemeMode())
     val themeMode: StateFlow<AppThemeMode> = _themeMode.asStateFlow()
+
+    private val _remoteState = MutableStateFlow(RemoteControlState())
+    val remoteState: StateFlow<RemoteControlState> = _remoteState.asStateFlow()
+
+    private var liveViewJob: Job? = null
+    private var timelapseJob: Job? = null
+    private var bulbJob: Job? = null
+    private var selfTimerJob: Job? = null
 
     @Volatile
     private var autoConnectAttempted = false
@@ -230,6 +244,24 @@ class CameraConnectionManager(
                     gattServices = transport.discoveredGattServices.value
                 )
 
+                val initialExposure = if (transport.supportsManualExposure) {
+                    transport.readExposureSettings().getOrDefault(CameraExposureSettings())
+                } else {
+                    CameraExposureSettings()
+                }
+                _remoteState.update {
+                    it.copy(
+                        supportsLiveView = transport.supportsLiveView,
+                        supportsManualExposure = transport.supportsManualExposure,
+                        exposure = initialExposure,
+                        statusHint = if (transport.supportsLiveView) {
+                            "${info.modelName} canlı izleme ve manuel kontrole hazır."
+                        } else {
+                            "${info.modelName} BLE deklanşör, Bulb ve Timelapse kumandasına hazır."
+                        }
+                    )
+                }
+
                 // Automatically sync C1–C7 slots on all real & demo transports right after connect
                 val slotsResult = transport.readAllSlots()
                 slotsResult.onSuccess { slots ->
@@ -260,6 +292,7 @@ class CameraConnectionManager(
     }
 
     suspend fun disconnect() {
+        stopAllRemoteJobs()
         operationMutex.withLock {
             _isBusy.value = true
             try {
@@ -428,6 +461,253 @@ class CameraConnectionManager(
     fun setThemeMode(mode: AppThemeMode) {
         _themeMode.value = mode
         prefs.edit().putString(KEY_THEME_MODE, mode.name).apply()
+    }
+
+    // -------------------------------------------------------------------------
+    // Remote Camera Control: Live View, Manual Exposure, Shutter, Bulb, Timelapse
+    // -------------------------------------------------------------------------
+
+    fun setSelfTimerSeconds(seconds: Int) {
+        _remoteState.update { it.copy(selfTimerSeconds = seconds.coerceIn(0, 10)) }
+    }
+
+    fun toggleGridOverlay() {
+        _remoteState.update { it.copy(showGridOverlay = !it.showGridOverlay) }
+    }
+
+    fun updateTimelapseConfig(intervalSeconds: Int, totalShots: Int) {
+        _remoteState.update {
+            it.copy(
+                timelapse = it.timelapse.copy(
+                    intervalSeconds = intervalSeconds.coerceIn(1, 120),
+                    totalShots = totalShots.coerceIn(2, 500)
+                )
+            )
+        }
+    }
+
+    fun startLiveView() {
+        val transport = activeTransport ?: return
+        if (!transport.supportsLiveView) {
+            _remoteState.update {
+                it.copy(statusHint = "Canlı izleme için USB-C Kablo, Wi-Fi PTP/IP veya Demo Kamera kullanın.")
+            }
+            return
+        }
+        if (liveViewJob?.isActive == true) return
+        _remoteState.update { it.copy(isLiveViewActive = true, statusHint = "Canlı izleme başlatıldı.") }
+        liveViewJob = scope.launch {
+            var frameCount = 0
+            var windowStart = System.currentTimeMillis()
+            while (isActive && activeTransport === transport) {
+                val frameResult = transport.fetchLiveViewFrame()
+                frameResult.onSuccess { bytes ->
+                    if (bytes != null && bytes.isNotEmpty()) {
+                        frameCount++
+                        val now = System.currentTimeMillis()
+                        val elapsed = now - windowStart
+                        var fps = _remoteState.value.liveViewFps
+                        if (elapsed >= 1000L) {
+                            fps = frameCount * 1000f / elapsed.toFloat()
+                            frameCount = 0
+                            windowStart = now
+                        }
+                        _remoteState.update {
+                            it.copy(
+                                liveViewFrameBytes = bytes,
+                                liveViewFps = fps,
+                                statusHint = null
+                            )
+                        }
+                    }
+                }.onFailure { err ->
+                    _remoteState.update {
+                        it.copy(statusHint = "Canlı izleme karesi alınamadı: ${err.message}")
+                    }
+                    delay(500L)
+                }
+                delay(75L)
+            }
+            _remoteState.update { it.copy(isLiveViewActive = false, liveViewFps = 0f) }
+        }
+    }
+
+    fun stopLiveView() {
+        liveViewJob?.cancel()
+        liveViewJob = null
+        _remoteState.update { it.copy(isLiveViewActive = false, liveViewFps = 0f) }
+    }
+
+    suspend fun triggerHalfPress(pressed: Boolean): Result<Unit> {
+        val transport = activeTransport
+            ?: return Result.failure(IllegalStateException("Bağlı kamera yok."))
+        _remoteState.update { it.copy(isHalfPressed = pressed) }
+        val res = transport.triggerHalfPress(pressed)
+        res.onFailure { err ->
+            _remoteState.update { it.copy(isHalfPressed = false, statusHint = err.message) }
+        }
+        return res
+    }
+
+    fun triggerRemoteCapture(onDone: (Result<Unit>) -> Unit = {}) {
+        val transport = activeTransport
+        if (transport == null) {
+            onDone(Result.failure(IllegalStateException("Önce bir kameraya bağlanın.")))
+            return
+        }
+        if (selfTimerJob?.isActive == true) {
+            selfTimerJob?.cancel()
+            _remoteState.update { it.copy(selfTimerRemainingSec = 0) }
+            return
+        }
+        val timerSec = _remoteState.value.selfTimerSeconds
+        selfTimerJob = scope.launch {
+            if (timerSec > 0) {
+                for (rem in timerSec downTo 1) {
+                    _remoteState.update { it.copy(selfTimerRemainingSec = rem) }
+                    delay(1000L)
+                }
+                _remoteState.update { it.copy(selfTimerRemainingSec = 0) }
+            }
+            _remoteState.update { it.copy(isCapturing = true) }
+            val result = transport.triggerShutterCapture()
+            _remoteState.update { state ->
+                state.copy(
+                    isCapturing = false,
+                    shotsTakenInSession = if (result.isSuccess) state.shotsTakenInSession + 1 else state.shotsTakenInSession,
+                    statusHint = result.fold(
+                        onSuccess = { "Fotoğraf çekildi (#${state.shotsTakenInSession + 1})." },
+                        onFailure = { it.message ?: "Çekim başarısız." }
+                    )
+                )
+            }
+            onDone(result)
+        }
+    }
+
+    fun toggleBulbExposure(onResult: (Result<Unit>) -> Unit = {}) {
+        val transport = activeTransport
+        if (transport == null) {
+            onResult(Result.failure(IllegalStateException("Önce bir kameraya bağlanın.")))
+            return
+        }
+        val currentlyOpen = _remoteState.value.isBulbOpen
+        scope.launch {
+            if (!currentlyOpen) {
+                val res = transport.setBulbExposure(true)
+                if (res.isSuccess) {
+                    _remoteState.update { it.copy(isBulbOpen = true, bulbElapsedSec = 0, statusHint = "Bulb pozlama açık...") }
+                    bulbJob?.cancel()
+                    bulbJob = scope.launch {
+                        while (isActive && _remoteState.value.isBulbOpen) {
+                            delay(1000L)
+                            _remoteState.update { it.copy(bulbElapsedSec = it.bulbElapsedSec + 1) }
+                        }
+                    }
+                } else {
+                    _remoteState.update { it.copy(statusHint = res.exceptionOrNull()?.message) }
+                }
+                onResult(res)
+            } else {
+                bulbJob?.cancel()
+                bulbJob = null
+                val res = transport.setBulbExposure(false)
+                val sec = _remoteState.value.bulbElapsedSec
+                _remoteState.update {
+                    it.copy(
+                        isBulbOpen = false,
+                        bulbElapsedSec = 0,
+                        shotsTakenInSession = if (res.isSuccess) it.shotsTakenInSession + 1 else it.shotsTakenInSession,
+                        statusHint = "Bulb pozlama tamamlandı (${sec}sn)."
+                    )
+                }
+                onResult(res)
+            }
+        }
+    }
+
+    fun applyManualExposure(settings: CameraExposureSettings) {
+        val transport = activeTransport ?: return
+        _remoteState.update { it.copy(exposure = settings) }
+        if (!transport.supportsManualExposure) return
+        scope.launch {
+            transport.applyExposureSettings(settings).onFailure { err ->
+                _remoteState.update { it.copy(statusHint = "Pozlama ayarı uygulanamadı: ${err.message}") }
+            }
+        }
+    }
+
+    fun startTimelapse() {
+        val transport = activeTransport ?: return
+        if (timelapseJob?.isActive == true) return
+        val cfg = _remoteState.value.timelapse
+        _remoteState.update {
+            it.copy(
+                timelapse = cfg.copy(isRunning = true, completedShots = 0, nextShotCountdownSec = 0),
+                statusHint = "Timelapse başladı (${cfg.totalShots} kare, ${cfg.intervalSeconds}sn aralık)."
+            )
+        }
+        timelapseJob = scope.launch {
+            for (shot in 1..cfg.totalShots) {
+                if (!isActive || activeTransport !== transport) break
+                _remoteState.update { it.copy(isCapturing = true) }
+                val res = transport.triggerShutterCapture()
+                _remoteState.update { state ->
+                    state.copy(
+                        isCapturing = false,
+                        shotsTakenInSession = if (res.isSuccess) state.shotsTakenInSession + 1 else state.shotsTakenInSession,
+                        timelapse = state.timelapse.copy(completedShots = shot)
+                    )
+                }
+                if (res.isFailure) {
+                    _remoteState.update {
+                        it.copy(
+                            statusHint = "Timelapse durduruldu: ${res.exceptionOrNull()?.message}",
+                            timelapse = it.timelapse.copy(isRunning = false, nextShotCountdownSec = 0)
+                        )
+                    }
+                    return@launch
+                }
+                if (shot < cfg.totalShots) {
+                    for (rem in cfg.intervalSeconds downTo 1) {
+                        if (!isActive) break
+                        _remoteState.update {
+                            it.copy(timelapse = it.timelapse.copy(nextShotCountdownSec = rem))
+                        }
+                        delay(1000L)
+                    }
+                }
+            }
+            _remoteState.update {
+                it.copy(
+                    statusHint = "Timelapse tamamlandı (${it.timelapse.completedShots}/${cfg.totalShots} kare).",
+                    timelapse = it.timelapse.copy(isRunning = false, nextShotCountdownSec = 0)
+                )
+            }
+        }
+    }
+
+    fun stopTimelapse() {
+        timelapseJob?.cancel()
+        timelapseJob = null
+        _remoteState.update {
+            it.copy(
+                timelapse = it.timelapse.copy(isRunning = false, nextShotCountdownSec = 0),
+                statusHint = "Timelapse durduruldu."
+            )
+        }
+    }
+
+    private fun stopAllRemoteJobs() {
+        liveViewJob?.cancel()
+        liveViewJob = null
+        timelapseJob?.cancel()
+        timelapseJob = null
+        bulbJob?.cancel()
+        bulbJob = null
+        selfTimerJob?.cancel()
+        selfTimerJob = null
+        _remoteState.value = RemoteControlState()
     }
 
     private fun loadThemeMode(): AppThemeMode {

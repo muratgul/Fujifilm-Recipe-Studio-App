@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.Camera
 import androidx.compose.material.icons.rounded.CameraAlt
 import androidx.compose.material.icons.rounded.CollectionsBookmark
 import androidx.compose.material.icons.rounded.Tune
@@ -48,6 +49,7 @@ import com.xt5recipe.app.ui.screens.CameraScreen
 import com.xt5recipe.app.ui.screens.EditorScreen
 import com.xt5recipe.app.ui.screens.LibraryScreen
 import com.xt5recipe.app.ui.screens.MyRecipesScreen
+import com.xt5recipe.app.ui.screens.RemoteControlScreen
 import com.xt5recipe.app.ui.share.RecipeShareCardGenerator
 import com.xt5recipe.app.ui.theme.DarkroomColors
 import com.xt5recipe.app.ui.theme.XT5StudioTheme
@@ -77,6 +79,7 @@ fun XT5StudioApp(
         val pendingSlotWrite by viewModel.pendingSlotWrite.collectAsState()
         val rememberedCamera by viewModel.rememberedCamera.collectAsState()
         val autoConnectEnabled by viewModel.autoConnectEnabled.collectAsState()
+        val remoteState by viewModel.remoteState.collectAsState()
         val recipeFolders by viewModel.recipeFolders.collectAsState()
 
         var showQuickConnectSheet by remember { mutableStateOf(false) }
@@ -148,6 +151,7 @@ fun XT5StudioApp(
                     ) {
                         val tabs = listOf(
                             Triple(AppTab.CAMERA, "Makine", Icons.Rounded.CameraAlt),
+                            Triple(AppTab.REMOTE, "Kumanda", Icons.Rounded.Camera),
                             Triple(AppTab.MY_RECIPES, "Tariflerim", Icons.Rounded.CollectionsBookmark),
                             Triple(AppTab.LIBRARY, "Kütüphane", Icons.Rounded.AutoAwesome),
                             Triple(AppTab.EDITOR, "Editör", Icons.Rounded.Tune)
@@ -211,6 +215,25 @@ fun XT5StudioApp(
                         onClearLogs = viewModel::clearLogs,
                         onTriggerBleWifiHandoff = viewModel::triggerBleWifiHandoff,
                         onCopyDiagnostics = viewModel::showInfoToast
+                    )
+
+                    AppTab.REMOTE -> RemoteControlScreen(
+                        connectionState = connectionState,
+                        remoteState = remoteState,
+                        onOpenQuickConnect = { showQuickConnectSheet = true },
+                        onConnectDemo = viewModel::connectDemoXT5,
+                        onTriggerWifiHandoff = viewModel::triggerBleWifiHandoff,
+                        onStartLiveView = viewModel::startLiveView,
+                        onStopLiveView = viewModel::stopLiveView,
+                        onToggleGrid = viewModel::toggleGridOverlay,
+                        onHalfPress = viewModel::triggerHalfPress,
+                        onShutterCapture = viewModel::triggerRemoteCapture,
+                        onToggleBulb = viewModel::toggleBulbExposure,
+                        onSelectSelfTimer = viewModel::setSelfTimerSeconds,
+                        onApplyExposure = viewModel::applyManualExposure,
+                        onUpdateTimelapseConfig = viewModel::updateTimelapseConfig,
+                        onStartTimelapse = viewModel::startTimelapse,
+                        onStopTimelapse = viewModel::stopTimelapse
                     )
 
                     AppTab.MY_RECIPES -> MyRecipesScreen(

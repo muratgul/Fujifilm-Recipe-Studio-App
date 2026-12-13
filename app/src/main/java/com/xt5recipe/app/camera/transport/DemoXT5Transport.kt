@@ -1,11 +1,19 @@
 package com.xt5recipe.app.camera.transport
 
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.LinearGradient
+import android.graphics.Paint
+import android.graphics.Shader
 import com.xt5recipe.app.camera.CameraTransport
 import com.xt5recipe.app.camera.protocol.FujifilmBleProtocol
 import com.xt5recipe.app.camera.protocol.FujifilmPtpProtocol
 import com.xt5recipe.app.camera.protocol.toHexString
 import com.xt5recipe.app.domain.model.BleGattProfileSummary
 import com.xt5recipe.app.domain.model.CameraDeviceInfo
+import com.xt5recipe.app.domain.model.CameraExposureSettings
+import java.io.ByteArrayOutputStream
 import com.xt5recipe.app.domain.model.CameraSlot
 import com.xt5recipe.app.domain.model.DRangePriority
 import com.xt5recipe.app.domain.model.DiscoveredCamera
@@ -53,6 +61,11 @@ class DemoXT5Transport : CameraTransport {
     private val simMutex = Mutex()
     private val txCounter = AtomicInteger(0)
     private var isConnected: Boolean = false
+    private var currentExposure: CameraExposureSettings = CameraExposureSettings()
+    private var liveFrameCounter: Int = 0
+
+    override val supportsLiveView: Boolean = true
+    override val supportsManualExposure: Boolean = true
 
     private val slotStore = ConcurrentHashMap<CameraSlot, SlotAssignment>().apply {
         defaultSlotRecipes().forEach { (slot, recipe) ->
@@ -246,6 +259,117 @@ class DemoXT5Transport : CameraTransport {
             slotStore[slot] = updated
             Result.success(updated)
         }
+
+    override suspend fun triggerHalfPress(pressed: Boolean): Result<Unit> = simMutex.withLock {
+        if (!isConnected) return Result.failure(IllegalStateException("Demo kamera bağlı değil."))
+        log(LogDirection.TX, if (pressed) "BLE Half-Press AF (02 00)" else "BLE Release (00 00)")
+        Result.success(Unit)
+    }
+
+    override suspend fun triggerShutterCapture(): Result<Unit> = simMutex.withLock {
+        if (!isConnected) return Result.failure(IllegalStateException("Demo kamera bağlı değil."))
+        val tx = txCounter.incrementAndGet()
+        log(LogDirection.TX, "PTP InitiateCapture (0x100E) tx=$tx • ${currentExposure.isoLabel} ${currentExposure.apertureLabel} ${currentExposure.shutterLabel}")
+        delay(120L)
+        log(LogDirection.RX, "PTP Resp=OK (0x2001) • Fotoğraf çekildi")
+        Result.success(Unit)
+    }
+
+    override suspend fun setBulbExposure(open: Boolean): Result<Unit> = simMutex.withLock {
+        if (!isConnected) return Result.failure(IllegalStateException("Demo kamera bağlı değil."))
+        log(LogDirection.TX, if (open) "BLE Bulb START (01 00)" else "BLE Bulb STOP (00 00)")
+        Result.success(Unit)
+    }
+
+    override suspend fun readExposureSettings(): Result<CameraExposureSettings> = simMutex.withLock {
+        if (!isConnected) return Result.failure(IllegalStateException("Demo kamera bağlı değil."))
+        Result.success(currentExposure)
+    }
+
+    override suspend fun applyExposureSettings(settings: CameraExposureSettings): Result<CameraExposureSettings> =
+        simMutex.withLock {
+            if (!isConnected) return Result.failure(IllegalStateException("Demo kamera bağlı değil."))
+            currentExposure = settings
+            log(
+                LogDirection.TX,
+                "PTP SetExposure: ${settings.isoLabel}, ${settings.apertureLabel}, ${settings.shutterLabel}, ${settings.evLabel}, ${settings.filmSimulation.shortCode}"
+            )
+            Result.success(currentExposure)
+        }
+
+    override suspend fun fetchLiveViewFrame(): Result<ByteArray?> = simMutex.withLock {
+        if (!isConnected) return Result.failure(IllegalStateException("Demo kamera bağlı değil."))
+        liveFrameCounter++
+        val bytes = runCatching { renderSimulatedLiveViewJpeg(currentExposure, liveFrameCounter) }.getOrNull()
+        Result.success(bytes)
+    }
+
+    private fun renderSimulatedLiveViewJpeg(exp: CameraExposureSettings, frame: Int): ByteArray {
+        val w = 640
+        val h = 426 // 3:2 Fujifilm aspect ratio
+        val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(bmp)
+
+        val swatches = exp.filmSimulation.swatchHexes
+        val topColor = (swatches.getOrNull(0) ?: 0xFF263849L).toInt()
+        val midColor = (swatches.getOrNull(1) ?: 0xFF6B5344L).toInt()
+        val botColor = (swatches.getOrNull(2) ?: 0xFF1F2429L).toInt()
+
+        val skyPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            shader = LinearGradient(0f, 0f, 0f, h * 0.65f, topColor, midColor, Shader.TileMode.CLAMP)
+        }
+        canvas.drawRect(0f, 0f, w.toFloat(), h * 0.65f, skyPaint)
+
+        val groundPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            shader = LinearGradient(0f, h * 0.60f, 0f, h.toFloat(), midColor, botColor, Shader.TileMode.CLAMP)
+        }
+        canvas.drawRect(0f, h * 0.60f, w.toFloat(), h.toFloat(), groundPaint)
+
+        val phase = (frame % 120) / 120.0 * Math.PI * 2.0
+        val sunX = w * 0.68f + (kotlin.math.cos(phase) * 16.0).toFloat()
+        val sunY = h * 0.34f + (kotlin.math.sin(phase) * 8.0).toFloat()
+        val sunPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.argb(175, 255, 236, 198)
+        }
+        canvas.drawCircle(sunX, sunY, 34f, sunPaint)
+
+        val hillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.argb(190, 18, 22, 28)
+        }
+        val path = android.graphics.Path().apply {
+            moveTo(0f, h * 0.68f)
+            lineTo(w * 0.24f, h * 0.46f)
+            lineTo(w * 0.48f, h * 0.62f)
+            lineTo(w * 0.76f, h * 0.42f)
+            lineTo(w.toFloat(), h * 0.64f)
+            lineTo(w.toFloat(), h.toFloat())
+            lineTo(0f, h.toFloat())
+            close()
+        }
+        canvas.drawPath(path, hillPaint)
+
+        val evShift = (exp.exposureBiasMilliEv / 3000f).coerceIn(-1f, 1f)
+        if (evShift > 0.02f) {
+            canvas.drawColor(Color.argb((evShift * 110).toInt(), 255, 255, 255))
+        } else if (evShift < -0.02f) {
+            canvas.drawColor(Color.argb((-evShift * 140).toInt(), 0, 0, 0))
+        }
+
+        if (exp.filmSimulation.isMonochrome) {
+            canvas.drawColor(Color.argb(95, 25, 25, 25))
+        }
+
+        val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.argb(215, 240, 240, 240)
+            textSize = 18f
+        }
+        canvas.drawText("DEMO LIVE VIEW • ${exp.filmSimulation.shortCode}", 16f, 28f, textPaint)
+
+        val out = ByteArrayOutputStream()
+        bmp.compress(Bitmap.CompressFormat.JPEG, 78, out)
+        bmp.recycle()
+        return out.toByteArray()
+    }
 
     private suspend fun readSlotInternal(slot: CameraSlot): SlotAssignment {
         val current = slotStore[slot] ?: SlotAssignment(slot, defaultSlotRecipes().getValue(slot))

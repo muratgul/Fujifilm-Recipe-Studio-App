@@ -9,12 +9,14 @@ import com.xt5recipe.app.data.importer.FujiPhotoExifParser
 import com.xt5recipe.app.data.importer.RecipeTextParser
 import com.xt5recipe.app.data.repository.CameraBackupSummary
 import com.xt5recipe.app.data.repository.RecipeRepository
+import com.xt5recipe.app.domain.model.CameraExposureSettings
 import com.xt5recipe.app.domain.model.CameraSlot
 import com.xt5recipe.app.domain.model.ConnectionState
 import com.xt5recipe.app.domain.model.DiscoveredCamera
 import com.xt5recipe.app.domain.model.ProtocolLogEntry
 import com.xt5recipe.app.domain.model.Recipe
 import com.xt5recipe.app.domain.model.RecipeFolder
+import com.xt5recipe.app.domain.model.RemoteControlState
 import com.xt5recipe.app.domain.model.SlotAssignment
 import com.xt5recipe.app.domain.model.TransportType
 import com.xt5recipe.app.ui.screens.CameraBackupUiModel
@@ -32,6 +34,7 @@ import kotlinx.coroutines.launch
 
 enum class AppTab(val route: String, val labelTr: String) {
     CAMERA("camera", "Makine"),
+    REMOTE("remote", "Kumanda"),
     MY_RECIPES("my_recipes", "Tariflerim"),
     LIBRARY("library", "Kütüphane"),
     EDITOR("editor", "Editör")
@@ -56,6 +59,7 @@ class MainViewModel(
     val rememberedCamera: StateFlow<RememberedCamera?> = connectionManager.rememberedCamera
     val autoConnectEnabled: StateFlow<Boolean> = connectionManager.autoConnectEnabled
     val themeMode: StateFlow<AppThemeMode> = connectionManager.themeMode
+    val remoteState: StateFlow<RemoteControlState> = connectionManager.remoteState
     val recipeFolders: StateFlow<List<RecipeFolder>> = repository.recipeFolders
 
     val userRecipes: StateFlow<List<Recipe>> = repository.userRecipes
@@ -125,6 +129,41 @@ class MainViewModel(
 
     fun setThemeMode(mode: AppThemeMode) {
         connectionManager.setThemeMode(mode)
+    }
+
+    fun startLiveView() = connectionManager.startLiveView()
+    fun stopLiveView() = connectionManager.stopLiveView()
+    fun toggleGridOverlay() = connectionManager.toggleGridOverlay()
+    fun setSelfTimerSeconds(seconds: Int) = connectionManager.setSelfTimerSeconds(seconds)
+    fun updateTimelapseConfig(intervalSec: Int, totalShots: Int) =
+        connectionManager.updateTimelapseConfig(intervalSec, totalShots)
+    fun startTimelapse() = connectionManager.startTimelapse()
+    fun stopTimelapse() = connectionManager.stopTimelapse()
+    fun applyManualExposure(settings: CameraExposureSettings) =
+        connectionManager.applyManualExposure(settings)
+
+    fun triggerHalfPress(pressed: Boolean) {
+        viewModelScope.launch {
+            connectionManager.triggerHalfPress(pressed).onFailure { err ->
+                emitMessage(err.message ?: "AF komutu başarısız.")
+            }
+        }
+    }
+
+    fun triggerRemoteCapture() {
+        connectionManager.triggerRemoteCapture { res ->
+            res.onFailure { err ->
+                emitMessage(err.message ?: "Fotoğraf çekimi başarısız.")
+            }
+        }
+    }
+
+    fun toggleBulbExposure() {
+        connectionManager.toggleBulbExposure { res ->
+            res.onFailure { err ->
+                emitMessage(err.message ?: "Bulb komutu başarısız.")
+            }
+        }
     }
 
     fun forgetRememberedCamera() {

@@ -13,7 +13,9 @@ import com.xt5recipe.app.camera.protocol.FujifilmPtpProtocol
 import com.xt5recipe.app.camera.protocol.toHexString
 import com.xt5recipe.app.domain.model.BleGattProfileSummary
 import com.xt5recipe.app.domain.model.CameraDeviceInfo
+import com.xt5recipe.app.domain.model.CameraExposureSettings
 import com.xt5recipe.app.domain.model.CameraSlot
+import com.xt5recipe.app.domain.model.FilmSimulation
 import com.xt5recipe.app.domain.model.DiscoveredCamera
 import com.xt5recipe.app.domain.model.LogDirection
 import com.xt5recipe.app.domain.model.ProtocolLogEntry
@@ -44,6 +46,8 @@ class FujifilmUsbPtpTransport(
 ) : CameraTransport {
 
     override val type: TransportType = TransportType.USB_OTG_PTP
+    override val supportsLiveView: Boolean = true
+    override val supportsManualExposure: Boolean = true
 
     private val _logs = MutableSharedFlow<ProtocolLogEntry>(extraBufferCapacity = 128)
     override val logs: Flow<ProtocolLogEntry> = _logs.asSharedFlow()
@@ -356,6 +360,89 @@ class FujifilmUsbPtpTransport(
             recipe = FujifilmPtpProtocol.decodeRecipeFromPropertyMap(slot, props)
         )
     }
+
+    override suspend fun triggerShutterCapture(): Result<Unit> =
+        ioMutex.withLock {
+            withContext(Dispatchers.IO) {
+                if (!isConnectedInternal()) return@withContext Result.failure(IllegalStateException("Aktif USB-C PTP oturumu yok."))
+                try {
+                    val (resp, _) = executeTransactionWithRetry(
+                        opCode = FujifilmPtpProtocol.OP_INITIATE_CAPTURE,
+                        params = intArrayOf(0, 0)
+                    )
+                    if (resp.code == FujifilmPtpProtocol.RESP_OK) {
+                        log(LogDirection.INFO, "USB-C PTP fotoğraf çekimi tetiklendi (0x100E).")
+                        Result.success(Unit)
+                    } else {
+                        Result.failure(IllegalStateException("Çekim reddedildi: ${FujifilmPtpProtocol.responseCodeName(resp.code)} (Kameranın USB Modunu 'USB Tether Shooting' yapın)."))
+                    }
+                } catch (e: Exception) {
+                    Result.failure(e)
+                }
+            }
+        }
+
+    override suspend fun readExposureSettings(): Result<CameraExposureSettings> =
+        ioMutex.withLock {
+            withContext(Dispatchers.IO) {
+                if (!isConnectedInternal()) return@withContext Result.failure(IllegalStateException("Aktif USB-C PTP oturumu yok."))
+                try {
+                    val isoRaw = getDevicePropValue(FujifilmPtpProtocol.PROP_EXPOSURE_INDEX)?.let { FujifilmPtpProtocol.decodeUInt16Le(it) }
+                    val fRaw = getDevicePropValue(FujifilmPtpProtocol.PROP_F_NUMBER)?.let { FujifilmPtpProtocol.decodeUInt16Le(it) }
+                    val expRaw = getDevicePropValue(FujifilmPtpProtocol.PROP_EXPOSURE_TIME)?.let { FujifilmPtpProtocol.decodeUInt32Le(it) }
+                    val evRaw = getDevicePropValue(FujifilmPtpProtocol.PROP_EXPOSURE_BIAS)?.let { FujifilmPtpProtocol.decodeInt16Le(it) }
+                    val simRaw = getDevicePropValue(FujifilmPtpProtocol.PROP_FILM_SIMULATION)?.let { FujifilmPtpProtocol.decodeUInt16Le(it) }
+                    Result.success(
+                        CameraExposureSettings(
+                            iso = if (isoRaw == null || isoRaw == 0xFFFF) 0 else isoRaw,
+                            apertureF100 = fRaw ?: 280,
+                            shutterSpeedUs = if (expRaw != null && expRaw > 0) expRaw * 100L else 8000L,
+                            exposureBiasMilliEv = evRaw ?: 0,
+                            filmSimulation = simRaw?.let { FilmSimulation.fromPtpCode(it) } ?: FilmSimulation.CLASSIC_CHROME
+                        )
+                    )
+                } catch (e: Exception) {
+                    Result.failure(e)
+                }
+            }
+        }
+
+    override suspend fun applyExposureSettings(settings: CameraExposureSettings): Result<CameraExposureSettings> =
+        ioMutex.withLock {
+            withContext(Dispatchers.IO) {
+                if (!isConnectedInternal()) return@withContext Result.failure(IllegalStateException("Aktif USB-C PTP oturumu yok."))
+                try {
+                    val isoVal = if (settings.iso <= 0) 0xFFFF else settings.iso
+                    runCatching { setDevicePropValue(FujifilmPtpProtocol.PROP_EXPOSURE_INDEX, FujifilmPtpProtocol.encodeUInt16Le(isoVal)) }
+                    runCatching { setDevicePropValue(FujifilmPtpProtocol.PROP_F_NUMBER, FujifilmPtpProtocol.encodeUInt16Le(settings.apertureF100)) }
+                    runCatching { setDevicePropValue(FujifilmPtpProtocol.PROP_EXPOSURE_TIME, FujifilmPtpProtocol.encodeUInt32Le((settings.shutterSpeedUs / 100L).coerceAtLeast(1L).toInt())) }
+                    runCatching { setDevicePropValue(FujifilmPtpProtocol.PROP_EXPOSURE_BIAS, FujifilmPtpProtocol.encodeInt16Le(settings.exposureBiasMilliEv)) }
+                    runCatching { setDevicePropValue(FujifilmPtpProtocol.PROP_FILM_SIMULATION, FujifilmPtpProtocol.encodeUInt16Le(settings.filmSimulation.ptpCode)) }
+                    Result.success(settings)
+                } catch (e: Exception) {
+                    Result.failure(e)
+                }
+            }
+        }
+
+    override suspend fun fetchLiveViewFrame(): Result<ByteArray?> =
+        ioMutex.withLock {
+            withContext(Dispatchers.IO) {
+                if (!isConnectedInternal()) return@withContext Result.failure(IllegalStateException("Aktif USB-C PTP oturumu yok."))
+                try {
+                    val (resp, data) = executeTransactionWithRetry(
+                        opCode = FujifilmPtpProtocol.OP_FUJI_GET_LIVE_VIEW
+                    )
+                    if (resp.code == FujifilmPtpProtocol.RESP_OK && data.isNotEmpty()) {
+                        Result.success(FujifilmPtpProtocol.extractJpegSlice(data))
+                    } else {
+                        Result.success(null)
+                    }
+                } catch (e: Exception) {
+                    Result.failure(e)
+                }
+            }
+        }
 
     private suspend fun selectSlotCursor(slot: CameraSlot) {
         val (resp, _) = executeTransactionWithRetry(

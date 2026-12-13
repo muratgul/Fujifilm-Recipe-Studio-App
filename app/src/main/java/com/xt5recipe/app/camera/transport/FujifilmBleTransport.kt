@@ -1667,6 +1667,57 @@ class FujifilmBleTransport(
         }
     }
 
+    override suspend fun triggerHalfPress(pressed: Boolean): Result<Unit> =
+        sessionMutex.withLock {
+            withContext(Dispatchers.IO) {
+                val cmd = if (pressed) FujifilmBleProtocol.SHUTTER_CMD_HALF_PRESS
+                else FujifilmBleProtocol.SHUTTER_CMD_RELEASE
+                writeShutterCommandInternal(cmd, if (pressed) "Yarım Deklanşör (AF)" else "Deklanşör Bırak")
+            }
+        }
+
+    override suspend fun triggerShutterCapture(): Result<Unit> =
+        sessionMutex.withLock {
+            withContext(Dispatchers.IO) {
+                val press = writeShutterCommandInternal(
+                    FujifilmBleProtocol.SHUTTER_CMD_FOCUS_AND_CAPTURE,
+                    "Deklanşör Çekim (AF+Bas)"
+                )
+                if (press.isFailure) return@withContext press
+                delay(180L)
+                writeShutterCommandInternal(
+                    FujifilmBleProtocol.SHUTTER_CMD_RELEASE,
+                    "Deklanşör Bırak"
+                )
+            }
+        }
+
+    override suspend fun setBulbExposure(open: Boolean): Result<Unit> =
+        sessionMutex.withLock {
+            withContext(Dispatchers.IO) {
+                val cmd = if (open) FujifilmBleProtocol.SHUTTER_CMD_FULL_PRESS
+                else FujifilmBleProtocol.SHUTTER_CMD_RELEASE
+                writeShutterCommandInternal(cmd, if (open) "Bulb Pozlama Başlat" else "Bulb Pozlama Bitir")
+            }
+        }
+
+    private suspend fun writeShutterCommandInternal(payload: ByteArray, label: String): Result<Unit> {
+        val gatt = bluetoothGatt
+            ?: return Result.failure(IllegalStateException("Aktif Bluetooth bağlantısı yok."))
+        val shutterSvc = gatt.getService(FujifilmBleProtocol.FUJI_SHUTTER_SERVICE_UUID)
+            ?: return Result.failure(IllegalStateException("Kamera BLE Deklanşör servisini (6514eb81) sunmuyor."))
+        val shutterChar = shutterSvc.getCharacteristic(FujifilmBleProtocol.FUJI_CHAR_SHUTTER_WRITE_UUID)
+            ?: return Result.failure(IllegalStateException("Kamera BLE Deklanşör karakteristiği (7fcf49c6) bulunamadı."))
+
+        log(LogDirection.TX, "BLE $label", payload.toHexString())
+        val status = writeCharacteristicAndAwait(gatt, shutterChar, payload)
+        return if (status == BluetoothGatt.GATT_SUCCESS) {
+            Result.success(Unit)
+        } else {
+            Result.failure(IllegalStateException("BLE deklanşör komutu başarısız (status=$status)."))
+        }
+    }
+
     private fun log(direction: LogDirection, message: String, hex: String? = null) {
         _logs.tryEmit(
             ProtocolLogEntry(

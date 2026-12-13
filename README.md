@@ -20,6 +20,10 @@ Modern, açık/karanlık temalı, çoklu Fujifilm kamera destekli Android (Kotli
   - **Paylaşım Kartı:** 1080×1350 yüksek çözünürlüklü PNG tarif kartı oluşturma ve paylaşma.
 - **Karanlık / Açık / Sistem Teması:**
   - Ayarlar ekranından anında değiştirilebilen Karanlık Oda (Dark), Açık (Light) ve Sistem temaları.
+- **Uzaktan Kamera Kontrolü ("Kumanda" Sekmesi):**
+  - **Canlı İzleme (Live View):** USB-C PTP, Wi-Fi PTP/IP ve Demo Kamera üzerinden 3:2 canlı MJPEG vizör, açılıp kapanabilen 3×3 kılavuz ızgarası, canlı FPS ve pozlama HUD çubuğu.
+  - **Manuel Pozlama & Canlı Film Simülasyonu:** Enstantane, Diyafram, ISO, Pozlama Telafisi (EV) ve canlı Film Simülasyonu kontrolü.
+  - **Deklanşör, AF, Bulb & Timelapse:** Bluetooth LE (BLE), USB-C ve Wi-Fi üzerinden uzaktan fotoğraf çekimi, yarım basma AF netleme, Bulb uzun pozlama (canlı sayaç), 2/5/10 sn zamanlayıcı ve özelleştirilebilir Timelapse/Intervalometer.
 - **Hazır Tarif Kütüphanesi & Demo Modu:**
   - Küratörlü klasik film tarifleri ve kamerasız test için dahili Demo kamera modu.
 
