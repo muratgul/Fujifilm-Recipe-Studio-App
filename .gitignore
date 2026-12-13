@@ -1,0 +1,25 @@
+# Gradle & Android Build
+*.iml
+.gradle/
+build/
+app/build/
+local.properties
+.idea/
+.navigation/
+captures/
+.externalNativeBuild/
+.cxx/
+.kotlin/
+
+# Compiled binaries & APKs
+*.apk
+*.aab
+*.ap_
+*.dex
+*.class
+apk/
+
+# OS & Logs
+.DS_Store
+Thumbs.db
+*.log
